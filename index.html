@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#12041f">
+<title>Lavalampa</title>
+<style>
+  html, body { margin:0; height:100%; overflow:hidden; background:#12041f; overscroll-behavior:none; }
+  canvas { position:fixed; top:0; left:0; width:100vw; height:100vh; height:100dvh; display:block;
+           touch-action:none; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
+  @media (display-mode: standalone) { canvas { height:100vh; } }
+  #start { position:fixed; left:50%; bottom:calc(32px + env(safe-area-inset-bottom)); transform:translateX(-50%);
+           font:600 17px system-ui,-apple-system,sans-serif; color:#fff; background:rgba(0,0,0,.45);
+           border:1px solid rgba(255,255,255,.3); border-radius:999px; padding:14px 26px; white-space:nowrap;
+           -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px); transition:opacity .6s; }
+  #start.gone { opacity:0; pointer-events:none; }
+  #msg { position:fixed; left:16px; right:16px; top:calc(16px + env(safe-area-inset-top)); text-align:center;
+         font:15px system-ui,-apple-system,sans-serif; color:#fff; opacity:0; transition:opacity .6s; pointer-events:none;
+         text-shadow:0 1px 6px #000; }
+  #msg.show { opacity:.9; }
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Lavalampa som rör sig när du lutar enheten"></canvas>
+<button id="start">Tryck för att starta</button>
+<div id="msg" role="status"></div>
+<script>
+(() => {
+"use strict";
+const MAX = 20;
+const canvas = document.getElementById("c");
+const startBtn = document.getElementById("start");
+const msg = document.getElementById("msg");
+
+function say(text) {
+  msg.textContent = text;
+  msg.classList.add("show");
+  clearTimeout(say.t);
+  say.t = setTimeout(() => msg.classList.remove("show"), 4000);
+}
+
+const gl = canvas.getContext("webgl", { antialias: false, alpha: false, powerPreference: "low-power" });
+if (!gl) { startBtn.remove(); say("Den här webbläsaren saknar WebGL."); return; }
+
+// ---------- Shader ----------
+const vs = `attribute vec2 a; void main(){ gl_Position = vec4(a,0.,1.); }`;
+const fs = `
+precision highp float;
+uniform vec2 res;
+uniform float time, extent;
+uniform vec2 up;
+uniform vec3 blobs[${MAX}];
+uniform vec3 waxLo, waxHi, bgLo, bgHi;
+
+void main(){
+  float s = min(res.x, res.y);
+  vec2 p = (gl_FragCoord.xy - 0.5*res) / s;
+  float f = 0.0;
+  vec2 grad = vec2(0.0);
+
+  for (int i = 0; i < ${MAX}; i++) {
+    vec3 b = blobs[i];
+    if (b.z <= 0.0) continue;
+    vec2 d = p - b.xy;
+    float R2 = 4.0*b.z*b.z;
+    float q = 1.0 - dot(d,d)/R2;
+    if (q > 0.0) { f += q*q*q; grad += -6.0*q*q*d/R2; }
+  }
+
+  // Vaxpölar längs botten och topp. Ytan hålls vågrät hur enheten än lutas.
+  vec2 side = vec2(-up.y, up.x);
+  float u = dot(p, up), v = dot(p, side);
+  for (int k = 0; k < 2; k++) {
+    float dir = k == 0 ? 1.0 : -1.0;
+    float h = k == 0 ? 0.085 : 0.035;
+    h *= 1.0 + 1.8*abs(up.x*up.y);          // större i ett hörn
+    h *= 1.0 + 0.22*sin(v*7.0 + time*0.31*dir) + 0.14*sin(v*13.0 - time*0.47);
+    float q = 1.0 - max(0.0, extent + dir*u) / (4.0*h);
+    if (q > 0.0) { f += q*q*q; grad += -3.0*q*q*dir*up/(4.0*h); }
+  }
+
+  float height = clamp(0.5 + 0.5*u/extent, 0.0, 1.0);
+  vec3 bg = mix(bgLo, bgHi, height);
+  bg += waxLo * 0.55 * pow(1.0 - height, 3.0);          // lampan i botten
+  bg += waxLo * 0.35 * smoothstep(0.0, 0.42, f);        // glöd runt vaxet
+
+  const float T = 0.42;
+  float aa = max(length(grad), 0.5) * 1.5 / s;
+  float inside = smoothstep(T - aa, T + aa, f);
+
+  float depth = clamp((f - T) * 1.6, 0.0, 1.0);
+  vec3 wax = mix(waxLo, waxHi, smoothstep(0.05, 0.95, height));
+  vec2 n2 = -grad / (length(grad) + 2.5);
+  float tilt = 1.0 - depth;
+  vec3 n = normalize(vec3(n2*tilt, 0.35 + depth));
+  float lit = max(dot(n, normalize(vec3(-up*0.8, 0.6))), 0.0);
+  float spec = pow(max(dot(n, normalize(vec3(-0.45, 0.55, 0.7))), 0.0), 40.0);
+  vec3 col = wax * (0.62 + 0.55*lit) + waxLo*0.25*tilt*tilt + spec*0.35;
+
+  vec3 color = mix(bg, col, inside);
+
+  // Glasreflexer och mörkare kanter
+  float x = gl_FragCoord.x / res.x;
+  color += 0.05*exp(-pow((x - 0.14)*16.0, 2.0)) + 0.025*exp(-pow((x - 0.88)*30.0, 2.0));
+  color *= 1.0 - 0.38*pow(abs(x - 0.5)*2.0, 4.0);
+  color += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898,78.233)))*43758.5453) - 0.5)/255.0;
+  gl_FragColor = vec4(color, 1.0);
+}`;
+
+function compile(type, src) {
+  const sh = gl.createShader(type);
+  gl.shaderSource(sh, src);
+  gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+  return sh;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, compile(gl.VERTEX_SHADER, vs));
+gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fs));
+gl.linkProgram(prog);
+if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+gl.useProgram(prog);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+const a = gl.getAttribLocation(prog, "a");
+gl.enableVertexAttribArray(a);
+gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+const U = {};
+for (const n of ["res","time","extent","up","blobs","waxLo","waxHi","bgLo","bgHi"]) U[n] = gl.getUniformLocation(prog, n);
+canvas.addEventListener("webglcontextlost", e => e.preventDefault());
+canvas.addEventListener("webglcontextrestored", () => location.reload());
+
+// ---------- Färger ----------
+const themes = [
+  [[1.00,0.33,0.05],[1.00,0.10,0.45],[0.20,0.03,0.25],[0.04,0.01,0.12]],
+  [[1.00,0.72,0.05],[1.00,0.28,0.02],[0.28,0.03,0.04],[0.08,0.00,0.05]],
+  [[0.30,1.00,0.35],[0.02,0.75,0.80],[0.01,0.12,0.16],[0.00,0.03,0.09]],
+  [[0.75,0.25,1.00],[0.10,0.55,1.00],[0.07,0.02,0.24],[0.01,0.00,0.08]],
+];
+let theme = 0;
+function applyTheme() {
+  const [lo, hi, b0, b1] = themes[theme];
+  gl.uniform3fv(U.waxLo, lo); gl.uniform3fv(U.waxHi, hi);
+  gl.uniform3fv(U.bgLo, b0); gl.uniform3fv(U.bgHi, b1);
+}
+applyTheme();
+
+// ---------- Storlek ----------
+// Världskoordinater: kortsidan = 1, origo i mitten, y uppåt.
+let W = 1, H = 1;
+function screenAngle() {
+  return (((screen.orientation && screen.orientation.angle) ?? window.orientation ?? 0) + 360) % 360;
+}
+let lastAngle = screenAngle();
+let blobs = [];
+
+function resize() {
+  const cw = canvas.clientWidth || innerWidth, ch = canvas.clientHeight || innerHeight;
+  const scale = Math.min(devicePixelRatio || 1, 2) * 0.75;
+  canvas.width = Math.round(cw * scale);
+  canvas.height = Math.round(ch * scale);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  const s = Math.min(cw, ch);
+  W = cw / s; H = ch / s;
+
+  // Roterar skärmen följer vaxet med, så att det ligger kvar i rummet.
+  const angle = screenAngle();
+  const turn = (angle - lastAngle) * Math.PI / 180;
+  if (turn) {
+    const c = Math.cos(turn), sn = Math.sin(turn);
+    for (const b of blobs) {
+      [b.x, b.y] = [c*b.x - sn*b.y, sn*b.x + c*b.y];
+      [b.vx, b.vy] = [c*b.vx - sn*b.vy, sn*b.vx + c*b.vy];
+    }
+    lastAngle = angle;
+  }
+  seed(Math.max(9, Math.min(MAX, Math.round(8 * Math.max(W, H) / Math.min(W, H)))));
+}
+
+function seed(count) {
+  while (blobs.length < count) {
+    blobs.push({
+      x: (Math.random() - 0.5) * W * 0.8,
+      y: (Math.random() - 0.5) * H * 0.9,
+      vx: 0, vy: 0,
+      r: 0.065 + Math.random() * 0.085,
+      t: Math.random(),
+      rate: 0.7 + Math.random() * 0.6,
+      phase: Math.random() * 6.283,
+    });
+  }
+  blobs.length = count;
+}
+
+// ---------- Gyro ----------
+// Tyngdkraften i skärmens plan (x höger, y uppåt), längd 0..1.
+let target = { x: 0, y: -1 };
+const gravity = { x: 0, y: -1 };
+let upDir = { x: 0, y: 1 };
+let gotSensor = false;
+
+function onOrientation(e) {
+  if (e.beta === null || e.gamma === null) return;
+  gotSensor = true;
+  const b = e.beta * Math.PI / 180, g = e.gamma * Math.PI / 180;
+  const x = Math.cos(b) * Math.sin(g), y = -Math.sin(b);   // enhetens koordinater
+  switch (screenAngle()) {
+    case 90:  target = { x: -y, y: x }; break;
+    case 180: target = { x: -x, y: -y }; break;
+    case 270: target = { x: y, y: -x }; break;
+    default:  target = { x, y };
+  }
+}
+
+// Skakning rör om i lampan.
+function onMotion(e) {
+  const a = e.acceleration;
+  if (!a || a.x === null) return;
+  const m = Math.hypot(a.x, a.y, a.z);
+  if (m < 4) return;
+  const k = Math.min(m, 25) * 0.004;
+  for (const b of blobs) {
+    b.vx += (Math.random() - 0.5) * k;
+    b.vy += (Math.random() - 0.5) * k;
+  }
+}
+
+async function enableSensors() {
+  const asks = [window.DeviceOrientationEvent, window.DeviceMotionEvent]
+    .filter(E => E && typeof E.requestPermission === "function")
+    .map(E => E.requestPermission());          // iOS: måste anropas direkt i trycket
+  // Lyssna även vid nej: nekar webbläsaren kommer det bara inga värden.
+  addEventListener("deviceorientation", onOrientation);
+  addEventListener("devicemotion", onMotion);
+  const answers = await Promise.all(asks);
+  return answers.every(r => r === "granted");
+}
+
+let wakeLock = null;
+async function keepAwake() {
+  try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
+}
+
+startBtn.addEventListener("click", async () => {
+  startBtn.classList.add("gone");
+  const sensors = enableSensors().catch(() => false);
+  const el = document.documentElement;
+  if (el.requestFullscreen) {
+    el.requestFullscreen({ navigationUI: "hide" })
+      .then(() => screen.orientation?.lock?.(screen.orientation.type))
+      .catch(() => {});
+  }
+  keepAwake();
+  const allowed = await sensors;
+  setTimeout(() => {
+    say(gotSensor ? "Luta och skaka. Dubbeltryck byter färg."
+        : allowed ? "Ingen gyro här. Dra i vaxet, dubbeltryck byter färg."
+        : "Ingen tillgång till rörelsesensorn. Ladda om sidan och tillåt den.");
+  }, 700);
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && startBtn.classList.contains("gone")) keepAwake();
+});
+
+// ---------- Finger / mus ----------
+let pointer = null, lastTap = 0;
+function toWorld(e) {
+  const r = canvas.getBoundingClientRect(), s = Math.min(r.width, r.height);
+  return { x: (e.clientX - r.left - r.width/2) / s, y: (r.height/2 - (e.clientY - r.top)) / s };
+}
+canvas.addEventListener("pointerdown", e => {
+  canvas.setPointerCapture(e.pointerId);
+  pointer = toWorld(e);
+  const now = performance.now();
+  if (now - lastTap < 300) { theme = (theme + 1) % themes.length; applyTheme(); lastTap = 0; }
+  else lastTap = now;
+});
+canvas.addEventListener("pointermove", e => {
+  if (!pointer) return;
+  const p = toWorld(e), dx = p.x - pointer.x, dy = p.y - pointer.y;
+  for (const b of blobs) {
+    const near = Math.max(0, 1 - Math.hypot(b.x - p.x, b.y - p.y) / 0.35);
+    b.vx += dx * near * 2.5;
+    b.vy += dy * near * 2.5;
+  }
+  pointer = p;
+});
+for (const t of ["pointerup", "pointercancel"]) canvas.addEventListener(t, () => pointer = null);
+
+// ---------- Fysik ----------
+function step(dt, time) {
+  const px = gravity.x, py = gravity.y;
+  const ease = 1 - Math.exp(-dt * 6);
+  gravity.x += (target.x - gravity.x) * ease;
+  gravity.y += (target.y - gravity.y) * ease;
+  const slosh = 0.12;
+  const dgx = (gravity.x - px) * slosh, dgy = (gravity.y - py) * slosh;
+
+  const mag = Math.hypot(gravity.x, gravity.y);
+  // Ligger enheten nästan plant behålls senaste "upp".
+  if (mag > 0.12) upDir = { x: -gravity.x / mag, y: -gravity.y / mag };
+  const extent = Math.abs(upDir.x) * W/2 + Math.abs(upDir.y) * H/2;
+
+  for (const b of blobs) {
+    const h = (b.x * upDir.x + b.y * upDir.y) / extent;      // -1 botten, 1 toppen
+    if (h < -0.5) b.t += dt * 0.22 * b.rate;
+    else if (h > 0.5) b.t -= dt * 0.2 * b.rate;
+    else b.t += (0.5 - b.t) * dt * 0.015;
+    b.t = Math.max(0, Math.min(1, b.t));
+
+    const lift = (b.t - 0.5) * 0.75;
+    b.vx += -gravity.x * lift * dt + dgx + Math.sin(time * 0.4 + b.phase) * 0.018 * dt;
+    b.vy += -gravity.y * lift * dt + dgy + Math.cos(time * 0.33 + b.phase * 1.7) * 0.018 * dt;
+  }
+
+  // Mjuk knuff isär så att allt inte klumpar ihop sig.
+  for (let i = 0; i < blobs.length; i++) {
+    for (let j = i + 1; j < blobs.length; j++) {
+      const a = blobs[i], b = blobs[j];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const d = Math.hypot(dx, dy) || 1e-4, min = (a.r + b.r) * 0.9;
+      if (d < min) {
+        const push = (min - d) / min * 0.22 * dt / d;
+        a.vx -= dx * push; a.vy -= dy * push;
+        b.vx += dx * push; b.vy += dy * push;
+      }
+    }
+  }
+
+  const drag = Math.exp(-dt * 1.9);
+  for (const b of blobs) {
+    b.vx *= drag; b.vy *= drag;
+    b.x += b.vx * dt; b.y += b.vy * dt;
+    const mx = Math.max(0, W/2 - b.r * 0.8), my = Math.max(0, H/2 - b.r * 0.8);
+    if (Math.abs(b.x) > mx) { b.x = Math.sign(b.x) * mx; b.vx *= -0.2; }
+    if (Math.abs(b.y) > my) { b.y = Math.sign(b.y) * my; b.vy *= -0.2; }
+  }
+  return extent;
+}
+
+// ---------- Loop ----------
+const data = new Float32Array(MAX * 3);
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0.5 : 1;
+let last = performance.now(), time = 0;
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, 0.05) * calm;
+  last = now;
+  time += dt;
+  const extent = step(dt, time);
+  data.fill(0);
+  blobs.forEach((b, i) => {
+    data[i*3] = b.x; data[i*3+1] = b.y;
+    data[i*3+2] = b.r * (1 + 0.07 * Math.sin(time * 0.9 + b.phase));
+  });
+  gl.uniform2f(U.res, canvas.width, canvas.height);
+  gl.uniform1f(U.time, time);
+  gl.uniform1f(U.extent, extent);
+  gl.uniform2f(U.up, upDir.x, upDir.y);
+  gl.uniform3fv(U.blobs, data);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  requestAnimationFrame(frame);
+}
+
+new ResizeObserver(resize).observe(canvas);
+addEventListener("orientationchange", resize);
+screen.orientation?.addEventListener("change", resize);
+resize();
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
