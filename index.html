@@ -7,21 +7,20 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="theme-color" content="#12041f">
+<meta name="theme-color" content="#000">
 <title>Lavalampa</title>
 <style>
-  html, body { margin:0; height:100%; overflow:hidden; background:#12041f; overscroll-behavior:none; }
+  html, body { margin:0; height:100%; overflow:hidden; background:#000; overscroll-behavior:none; }
   canvas { position:fixed; top:0; left:0; width:100vw; height:100vh; height:100dvh; display:block;
            touch-action:none; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
   @media (display-mode: standalone) { canvas { height:100vh; } }
   #start { position:fixed; left:50%; bottom:calc(32px + env(safe-area-inset-bottom)); transform:translateX(-50%);
-           font:600 17px system-ui,-apple-system,sans-serif; color:#fff; background:rgba(0,0,0,.45);
+           font:600 17px system-ui,-apple-system,sans-serif; color:#fff; background:#000;
            border:1px solid rgba(255,255,255,.3); border-radius:999px; padding:14px 26px; white-space:nowrap;
-           -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px); transition:opacity .6s; }
+           transition:opacity .6s; }
   #start.gone { opacity:0; pointer-events:none; }
   #msg { position:fixed; left:16px; right:16px; top:calc(16px + env(safe-area-inset-top)); text-align:center;
-         font:15px system-ui,-apple-system,sans-serif; color:#fff; opacity:0; transition:opacity .6s; pointer-events:none;
-         text-shadow:0 1px 6px #000; }
+         font:15px system-ui,-apple-system,sans-serif; color:#fff; opacity:0; transition:opacity .6s; pointer-events:none; }
   #msg.show { opacity:.9; }
 </style>
 </head>
@@ -55,7 +54,7 @@ uniform vec2 res;
 uniform float time, extent;
 uniform vec2 up;
 uniform vec3 blobs[${MAX}];
-uniform vec3 waxLo, waxHi, bgLo, bgHi;
+uniform vec3 waxColor;
 
 void main(){
   float s = min(res.x, res.y);
@@ -84,32 +83,10 @@ void main(){
     if (q > 0.0) { f += q*q*q; grad += -3.0*q*q*dir*up/(4.0*h); }
   }
 
-  float height = clamp(0.5 + 0.5*u/extent, 0.0, 1.0);
-  vec3 bg = mix(bgLo, bgHi, height);
-  bg += waxLo * 0.55 * pow(1.0 - height, 3.0);          // lampan i botten
-  bg += waxLo * 0.35 * smoothstep(0.0, 0.42, f);        // glöd runt vaxet
-
   const float T = 0.42;
-  float aa = max(length(grad), 0.5) * 1.5 / s;
+  float aa = max(length(grad), 0.5) * 0.75 / s;          // bara kantutjämning
   float inside = smoothstep(T - aa, T + aa, f);
-
-  float depth = clamp((f - T) * 1.6, 0.0, 1.0);
-  vec3 wax = mix(waxLo, waxHi, smoothstep(0.05, 0.95, height));
-  vec2 n2 = -grad / (length(grad) + 2.5);
-  float tilt = 1.0 - depth;
-  vec3 n = normalize(vec3(n2*tilt, 0.35 + depth));
-  float lit = max(dot(n, normalize(vec3(-up*0.8, 0.6))), 0.0);
-  float spec = pow(max(dot(n, normalize(vec3(-0.45, 0.55, 0.7))), 0.0), 40.0);
-  vec3 col = wax * (0.62 + 0.55*lit) + waxLo*0.25*tilt*tilt + spec*0.35;
-
-  vec3 color = mix(bg, col, inside);
-
-  // Glasreflexer och mörkare kanter
-  float x = gl_FragCoord.x / res.x;
-  color += 0.05*exp(-pow((x - 0.14)*16.0, 2.0)) + 0.025*exp(-pow((x - 0.88)*30.0, 2.0));
-  color *= 1.0 - 0.38*pow(abs(x - 0.5)*2.0, 4.0);
-  color += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898,78.233)))*43758.5453) - 0.5)/255.0;
-  gl_FragColor = vec4(color, 1.0);
+  gl_FragColor = vec4(waxColor * inside, 1.0);
 }`;
 
 function compile(type, src) {
@@ -131,23 +108,19 @@ const a = gl.getAttribLocation(prog, "a");
 gl.enableVertexAttribArray(a);
 gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
 const U = {};
-for (const n of ["res","time","extent","up","blobs","waxLo","waxHi","bgLo","bgHi"]) U[n] = gl.getUniformLocation(prog, n);
+for (const n of ["res","time","extent","up","blobs","waxColor"]) U[n] = gl.getUniformLocation(prog, n);
 canvas.addEventListener("webglcontextlost", e => e.preventDefault());
 canvas.addEventListener("webglcontextrestored", () => location.reload());
 
 // ---------- Färger ----------
-const themes = [
-  [[1.00,0.33,0.05],[1.00,0.10,0.45],[0.20,0.03,0.25],[0.04,0.01,0.12]],
-  [[1.00,0.72,0.05],[1.00,0.28,0.02],[0.28,0.03,0.04],[0.08,0.00,0.05]],
-  [[0.30,1.00,0.35],[0.02,0.75,0.80],[0.01,0.12,0.16],[0.00,0.03,0.09]],
-  [[0.75,0.25,1.00],[0.10,0.55,1.00],[0.07,0.02,0.24],[0.01,0.00,0.08]],
+const colors = [
+  [1.00,0.35,0.05],
+  [1.00,0.10,0.40],
+  [0.15,0.85,0.35],
+  [0.20,0.45,1.00],
 ];
 let theme = 0;
-function applyTheme() {
-  const [lo, hi, b0, b1] = themes[theme];
-  gl.uniform3fv(U.waxLo, lo); gl.uniform3fv(U.waxHi, hi);
-  gl.uniform3fv(U.bgLo, b0); gl.uniform3fv(U.bgHi, b1);
-}
+function applyTheme() { gl.uniform3fv(U.waxColor, colors[theme]); }
 applyTheme();
 
 // ---------- Storlek ----------
@@ -278,7 +251,7 @@ canvas.addEventListener("pointerdown", e => {
   canvas.setPointerCapture(e.pointerId);
   pointer = toWorld(e);
   const now = performance.now();
-  if (now - lastTap < 300) { theme = (theme + 1) % themes.length; applyTheme(); lastTap = 0; }
+  if (now - lastTap < 300) { theme = (theme + 1) % colors.length; applyTheme(); lastTap = 0; }
   else lastTap = now;
 });
 canvas.addEventListener("pointermove", e => {
